@@ -1,12 +1,18 @@
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
+const https = require("https");
 
 const PORT = process.env.PORT || 3000;
 const MASTER_PASS = "7532252";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DATA_FILE = path.join(__dirname, "data.json");
 const HTML_FILE = path.join(__dirname, "index.html");
+
+const GH_OWNER = process.env.GH_OWNER || "bartekggs67-cell";
+const GH_REPO = process.env.GH_REPO || "BANK-NEZZI";
+const GH_BRANCH = process.env.GH_BRANCH || "main";
+const GH_TOKEN = process.env.GITHUB_TOKEN || "";
 
 let db = {
   users: {},
@@ -17,24 +23,128 @@ let db = {
   admins: []
 };
 
+let remoteFileSha = null;
+let syncQueue = Promise.resolve();
+
+function normalizeDb(parsed) {
+  const p = parsed && typeof parsed === "object" ? parsed : {};
+  return {
+    users: p.users && typeof p.users === "object" ? p.users : {},
+    pendingRegistrations: p.pendingRegistrations && typeof p.pendingRegistrations === "object" ? p.pendingRegistrations : {},
+    pending: p.pending && typeof p.pending === "object" ? p.pending : {},
+    withdraws: Array.isArray(p.withdraws) ? p.withdraws : [],
+    depositHistory: Array.isArray(p.depositHistory) ? p.depositHistory : [],
+    admins: Array.isArray(p.admins) ? p.admins : []
+  };
+}
+
 try {
   if (fs.existsSync(DATA_FILE)) {
-    const parsed = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
-    db = {
-      users: parsed.users || {},
-      pendingRegistrations: parsed.pendingRegistrations || {},
-      pending: parsed.pending || {},
-      withdraws: parsed.withdraws || [],
-      depositHistory: parsed.depositHistory || [],
-      admins: parsed.admins || []
-    };
+    db = normalizeDb(JSON.parse(fs.readFileSync(DATA_FILE, "utf8")));
   }
 } catch (_) {}
 
-function saveDb() {
+function ghRequest(method, apiPath, payload) {
+  return new Promise((resolve, reject) => {
+    if (!GH_TOKEN) return reject(new Error("Missing GITHUB_TOKEN"));
+    const bodyStr = payload ? JSON.stringify(payload) : null;
+    const req = https.request(
+      {
+        hostname: "api.github.com",
+        path: apiPath,
+        method,
+        headers: {
+          "Authorization": "Bearer " + GH_TOKEN,
+          "User-Agent": "Bank-BananaSMP-App",
+          "Accept": "application/vnd.github+json",
+          "Content-Type": "application/json",
+          ...(bodyStr ? { "Content-Length": Buffer.byteLength(bodyStr) } : {})
+        }
+      },
+      res => {
+        let raw = "";
+        res.on("data", chunk => { raw += chunk; });
+        res.on("end", () => {
+          let json = {};
+          try { json = raw ? JSON.parse(raw) : {}; } catch (_) {}
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            resolve({ status: res.statusCode, data: json });
+          } else {
+            const err = new Error("GitHub API status " + res.statusCode);
+            err.statusCode = res.statusCode;
+            err.data = json;
+            reject(err);
+          }
+        });
+      }
+    );
+    req.on("error", reject);
+    if (bodyStr) req.write(bodyStr);
+    req.end();
+  });
+}
+
+async function loadDbFromGitHub() {
+  if (!GH_TOKEN) return;
   try {
-    fs.writeFileSync(DATA_FILE, JSON.stringify(db, null, 2), "utf8");
+    const res = await ghRequest(
+      "GET",
+      `/repos/${GH_OWNER}/${GH_REPO}/contents/data.json?ref=${encodeURIComponent(GH_BRANCH)}`
+    );
+    if (res.data && res.data.sha) {
+      remoteFileSha = res.data.sha;
+    }
+    if (res.data && res.data.content) {
+      const decoded = Buffer.from(String(res.data.content).replace(/\n/g, ""), "base64").toString("utf8");
+      const parsed = normalizeDb(JSON.parse(decoded));
+      db = parsed;
+      try {
+        fs.writeFileSync(DATA_FILE, JSON.stringify(db, null, 2), "utf8");
+      } catch (_) {}
+    }
+  } catch (err) {
+    if (err && err.statusCode === 404) {
+      remoteFileSha = null;
+    }
+  }
+}
+
+async function pushDbToGitHub(serialized) {
+  if (!GH_TOKEN) return;
+  const contentBase64 = Buffer.from(serialized, "utf8").toString("base64");
+  const apiPath = `/repos/${GH_OWNER}/${GH_REPO}/contents/data.json`;
+
+  try {
+    const latest = await ghRequest("GET", `${apiPath}?ref=${encodeURIComponent(GH_BRANCH)}`);
+    if (latest.data && latest.data.sha) remoteFileSha = latest.data.sha;
+  } catch (err) {
+    if (err && err.statusCode === 404) remoteFileSha = null;
+  }
+
+  const payload = {
+    message: "Sync data.json [skip ci]",
+    content: contentBase64,
+    branch: GH_BRANCH,
+    ...(remoteFileSha ? { sha: remoteFileSha } : {})
+  };
+
+  const putRes = await ghRequest("PUT", apiPath, payload);
+  if (putRes.data && putRes.data.content && putRes.data.content.sha) {
+    remoteFileSha = putRes.data.content.sha;
+  }
+}
+
+function saveDb() {
+  const serialized = JSON.stringify(db, null, 2);
+  try {
+    fs.writeFileSync(DATA_FILE, serialized, "utf8");
   } catch (_) {}
+
+  if (GH_TOKEN) {
+    syncQueue = syncQueue
+      .then(() => pushDbToGitHub(serialized))
+      .catch(() => {});
+  }
 }
 
 function simpleHash(str) {
@@ -50,7 +160,7 @@ function simpleHash(str) {
 function generateAdminCredentials() {
   let login = "";
   do {
-    const len = Math.floor(Math.random() * 3) + 8; // 8-10 cyfr (max 10)
+    const len = Math.floor(Math.random() * 3) + 8;
     login = "";
     for (let i = 0; i < len; i++) {
       const minDigit = i === 0 ? 1 : 0;
@@ -268,7 +378,6 @@ const server = http.createServer((req, res) => {
 
     if (req.method === "POST") {
       return readBody(req, data => {
-        // KROK 1 REJESTRACJI: nick + haslo + potwierdz haslo -> losuje /pay NezziBG 67-1000
         if (req.url === "/api/register-start") {
           const cleanNick = String(data.nick || "").trim();
           const key = cleanNick.toLowerCase();
@@ -314,7 +423,6 @@ const server = http.createServer((req, res) => {
           });
         }
 
-        // KROK 2 REJESTRACJI: sprawdza czy przelew /pay NezziBG <67-1000> zostal zatwierdzony
         if (req.url === "/api/register-check") {
           const cleanNick = String(data.nick || "").trim();
           const key = cleanNick.toLowerCase();
@@ -349,7 +457,6 @@ const server = http.createServer((req, res) => {
           });
         }
 
-        // LOGOWANIE DO ISTNIEJACEGO KONTA
         if (req.url === "/api/login") {
           const cleanNick = String(data.nick || "").trim();
           const key = cleanNick.toLowerCase();
@@ -381,7 +488,6 @@ const server = http.createServer((req, res) => {
           });
         }
 
-        // GENEROWANIE WPLATY PRZEZ GRACZA
         if (req.url === "/api/pending") {
           const nick = String(data.nick || "").trim();
           const amount = Math.floor(Number(data.amount) || 0);
@@ -396,7 +502,6 @@ const server = http.createServer((req, res) => {
           return sendJson(res, 200, { ok: true, amount });
         }
 
-        // WYPLATA SRODKOW
         if (req.url === "/api/withdraw") {
           const key = String(data.nick || "").trim().toLowerCase();
           const password = String(data.password || "");
@@ -428,7 +533,6 @@ const server = http.createServer((req, res) => {
           });
         }
 
-        // LOGOWANIE DO PANELU ADMINA (haslo glowne lub wygenerowane konto admina)
         if (req.url === "/api/admin-login") {
           if (!isValidAdminAuth(data)) {
             return sendJson(res, 403, { ok: false, error: "Błędny login lub hasło admina." });
@@ -521,7 +625,10 @@ const server = http.createServer((req, res) => {
   }
 });
 
-server.listen(PORT, () => {
-  console.log("Bank banansmp.pl działa na porcie", PORT);
-});
-          
+(async () => {
+  await loadDbFromGitHub();
+  checkAllUsers24h();
+  server.listen(PORT, () => {
+    console.log("Bank banansmp.pl działa na porcie", PORT);
+  });
+})();
