@@ -13,7 +13,7 @@
       padding: 20px;
       min-height: 100vh;
     }
-    .container { max-width: 960px; margin: 0 auto; }
+    .container { max-width: 1080px; margin: 0 auto; }
     .card {
       background: rgba(19, 27, 46, 0.95);
       border: 1px solid #263452;
@@ -52,11 +52,18 @@
       border: 1px solid #24304b;
       border-radius: 14px;
       padding: 14px;
+      position: relative;
+      overflow: hidden;
+    }
+    .stat-box.bonus-box {
+      border-color: rgba(74, 222, 128, 0.45);
+      background: linear-gradient(160deg, rgba(20, 83, 45, 0.28) 0%, #0b1020 75%);
     }
     .stat-label { color: #94a3b8; font-size: 12px; margin-bottom: 6px; }
-    .stat-value { font-size: 23px; font-weight: 800; color: #4ade80; }
+    .stat-value { font-size: 21px; font-weight: 800; color: #4ade80; word-break: break-word; }
     .stat-value.blue-val { color: #38bdf8; }
     .stat-value.amber-val { color: #fbbf24; }
+    .stat-sub { margin-top: 6px; font-size: 12px; color: #86efac; font-weight: 600; }
     .cmd { color: #4ade80; font-family: monospace; font-weight: 700; font-size: 16px; }
     .msg-err { color: #f87171; font-size: 13px; margin-top: 10px; font-weight: 600; }
     .msg-ok { color: #4ade80; font-size: 13px; margin-top: 10px; font-weight: 600; }
@@ -141,7 +148,7 @@
           <h1>Bank <span style="color:#38bdf8">banansmp.pl</span></h1>
           <div class="muted">Wpłaty w grze na konto: <b>NezziBG</b> • U każdego gracza <b style="color:#4ade80">+10%</b> co 24h od wpłaty</div>
         </div>
-        <span class="badge">Indywidualne 24h</span>
+        <span class="badge">Zapis stały + Topki</span>
       </div>
       <div class="row">
         <button type="button" class="blue" id="tabBtnKonto">Moje konto</button>
@@ -187,9 +194,14 @@
             <div class="stat-label">Do wypłaty po obliczeniu</div>
             <div class="stat-value amber-val" id="accCalculated">0 $</div>
           </div>
+          <div class="stat-box bonus-box">
+            <div class="stat-label">Dostaniesz po 24h (+10%)</div>
+            <div class="stat-value" id="accAfter24h">+0 $</div>
+            <div class="stat-sub" id="accProjectedTotal">Po 24h: 0 $</div>
+          </div>
           <div class="stat-box">
             <div class="stat-label">Twoje kolejne +10% za</div>
-            <div class="stat-value" style="font-size:19px; color:#38bdf8;" id="accTimer">24h 00m</div>
+            <div class="stat-value" style="color:#38bdf8;" id="accTimer">24h 00m</div>
           </div>
         </div>
 
@@ -224,7 +236,8 @@
     <div id="pane-topki" class="pane">
       <div class="card">
         <h2>Topki graczy</h2>
-        <div class="grid-2">
+        <div class="muted">Ranking graczy aktualizowany na bieżąco z zapisanych kont.</div>
+        <div class="grid-2" style="margin-top:10px;">
           <div>
             <h3>Top saldo</h3>
             <div id="topBalance" class="muted">Brak danych.</div>
@@ -341,6 +354,10 @@
   </div>
 
   <script>
+    const STORAGE_USER_KEY = "bank_banansmp_user_v1";
+    const STORAGE_ADMIN_KEY = "bank_banansmp_admin_v1";
+    const STORAGE_STATE_KEY = "bank_banansmp_state_v1";
+
     window.addEventListener("error", function (ev) {
       const banner = document.getElementById("jsErrorBanner");
       if (banner) {
@@ -349,12 +366,42 @@
       }
     });
 
-    let currentUser = null;
+    function loadStorage(key, fallback) {
+      try {
+        const raw = localStorage.getItem(key);
+        return raw ? JSON.parse(raw) : fallback;
+      } catch (_) {
+        return fallback;
+      }
+    }
+
+    function saveStorage(key, val) {
+      try {
+        if (val === null || val === undefined) {
+          localStorage.removeItem(key);
+        } else {
+          localStorage.setItem(key, JSON.stringify(val));
+        }
+      } catch (_) {}
+    }
+
+    let currentUser = loadStorage(STORAGE_USER_KEY, null);
     let pendingReg = null;
-    let adminAuth = null;
+    let adminAuth = loadStorage(STORAGE_ADMIN_KEY, null);
     let adminAccounts = [];
     let computedPayout = null;
-    let stateData = { users: {}, pendingRegistrations: {}, pending: {}, withdraws: [], depositHistory: [] };
+    let stateData = loadStorage(STORAGE_STATE_KEY, {
+      users: {},
+      pendingRegistrations: {},
+      pending: {},
+      withdraws: [],
+      depositHistory: []
+    });
+
+    function fmtMoney(n) {
+      const num = Math.floor(Number(n || 0));
+      return num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, " ") + " $";
+    }
 
     function fmtDuration(ms) {
       const totalSec = Math.max(0, Math.floor(Number(ms || 0) / 1000));
@@ -438,6 +485,7 @@
           nick: res.data.user.nick,
           password: pendingReg.password
         };
+        saveStorage(STORAGE_USER_KEY, currentUser);
         pendingReg = null;
         computedPayout = null;
         resetRegModal();
@@ -450,6 +498,7 @@
       const res = await api("/api/state");
       if (res.ok && res.data && res.data.users) {
         stateData = res.data;
+        saveStorage(STORAGE_STATE_KEY, stateData);
         if (pendingReg && !currentUser) {
           await checkRegistrationStatus();
         }
@@ -461,7 +510,7 @@
       const authBox = document.getElementById("authBox");
       const accountBox = document.getElementById("accountBox");
 
-      if (currentUser) {
+      if (currentUser && currentUser.nick) {
         authBox.style.display = "none";
         accountBox.style.display = "block";
         const u = (stateData.users || {})[currentUser.nick.toLowerCase()] || {
@@ -473,11 +522,16 @@
         const dep = Number(u.totalDeposited || 0);
         const bal = Number(u.balance || 0);
         const calc = computedPayout !== null ? computedPayout : bal;
+        const baseForBonus = dep > 0 ? dep : bal;
+        const bonusGain = Math.floor(baseForBonus * 0.1);
+        const after24hTotal = baseForBonus + bonusGain;
 
         document.getElementById("accNick").textContent = u.nick;
-        document.getElementById("accDeposited").textContent = dep + " $";
-        document.getElementById("accBalance").textContent = bal + " $";
-        document.getElementById("accCalculated").textContent = calc + " $";
+        document.getElementById("accDeposited").textContent = fmtMoney(dep);
+        document.getElementById("accBalance").textContent = fmtMoney(bal);
+        document.getElementById("accCalculated").textContent = fmtMoney(calc);
+        document.getElementById("accAfter24h").textContent = "+" + fmtMoney(bonusGain);
+        document.getElementById("accProjectedTotal").textContent = "Po 24h: " + fmtMoney(after24hTotal);
         document.getElementById("accTimer").textContent =
           u.remainingMs > 0 ? fmtDuration(u.remainingMs) : "Po pierwszej wpłacie";
       } else {
@@ -499,15 +553,15 @@
           const right = document.createElement("span");
           right.style.color = "#4ade80";
           right.style.fontWeight = "700";
-          right.textContent = "+" + h.amount + " $";
+          right.textContent = "+" + fmtMoney(h.amount);
           row.append(left, right);
           histEl.appendChild(row);
         });
       }
 
       const users = Object.values(stateData.users || {});
-      const byBal = [...users].sort((a, b) => b.balance - a.balance);
-      const byDep = [...users].sort((a, b) => b.totalDeposited - a.totalDeposited);
+      const byBal = [...users].sort((a, b) => Number(b.balance || 0) - Number(a.balance || 0));
+      const byDep = [...users].sort((a, b) => Number(b.totalDeposited || 0) - Number(a.totalDeposited || 0));
 
       const topBalEl = document.getElementById("topBalance");
       topBalEl.innerHTML = "";
@@ -517,12 +571,13 @@
         byBal.forEach((u, i) => {
           const row = document.createElement("div");
           row.className = "row-item";
+          const medal = i === 0 ? "🥇 " : i === 1 ? "🥈 " : i === 2 ? "🥉 " : "";
           const l = document.createElement("span");
-          l.textContent = "#" + (i + 1) + " " + u.nick;
+          l.textContent = medal + "#" + (i + 1) + " " + u.nick;
           const r = document.createElement("span");
           r.style.color = "#4ade80";
           r.style.fontWeight = "700";
-          r.textContent = u.balance + " $";
+          r.textContent = fmtMoney(u.balance);
           row.append(l, r);
           topBalEl.appendChild(row);
         });
@@ -536,19 +591,25 @@
         byDep.forEach((u, i) => {
           const row = document.createElement("div");
           row.className = "row-item";
+          const medal = i === 0 ? "🥇 " : i === 1 ? "🥈 " : i === 2 ? "🥉 " : "";
           const l = document.createElement("span");
-          l.textContent = "#" + (i + 1) + " " + u.nick;
+          l.textContent = medal + "#" + (i + 1) + " " + u.nick;
           const r = document.createElement("span");
           r.style.color = "#38bdf8";
           r.style.fontWeight = "700";
-          r.textContent = u.totalDeposited + " $";
+          r.textContent = fmtMoney(u.totalDeposited);
           row.append(l, r);
           topDepEl.appendChild(row);
         });
       }
 
       if (adminAuth) {
+        document.getElementById("adminGate").style.display = "none";
+        document.getElementById("adminBody").style.display = "block";
         renderAdmin();
+      } else {
+        document.getElementById("adminGate").style.display = "block";
+        document.getElementById("adminBody").style.display = "none";
       }
     }
 
@@ -600,7 +661,7 @@
         const row = document.createElement("div");
         row.className = "row-item";
         const span = document.createElement("span");
-        span.textContent = p.nick + " — " + p.amount + " $";
+        span.textContent = p.nick + " — " + fmtMoney(p.amount);
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "green";
@@ -634,7 +695,7 @@
         const row = document.createElement("div");
         row.className = "row-item";
         const span = document.createElement("span");
-        span.textContent = u.nick + " • wpłacono: " + u.totalDeposited + " $ • saldo: " + u.balance + " $ • 24h za: " + (u.remainingMs > 0 ? fmtDuration(u.remainingMs) : "brak");
+        span.textContent = u.nick + " • wpłacono: " + fmtMoney(u.totalDeposited) + " • saldo: " + fmtMoney(u.balance) + " • 24h za: " + (u.remainingMs > 0 ? fmtDuration(u.remainingMs) : "brak");
         const btns = document.createElement("span");
         btns.style.display = "flex";
         btns.style.gap = "8px";
@@ -694,6 +755,7 @@
       }
 
       currentUser = { nick: res.data.user.nick, password };
+      saveStorage(STORAGE_USER_KEY, currentUser);
       computedPayout = null;
       document.getElementById("loginPass").value = "";
       setMsg("depMsg", "");
@@ -703,6 +765,7 @@
 
     function handleLogout() {
       currentUser = null;
+      saveStorage(STORAGE_USER_KEY, null);
       computedPayout = null;
       document.getElementById("loginNick").value = "";
       document.getElementById("loginPass").value = "";
@@ -732,7 +795,7 @@
       computedPayout = Math.floor((base * pct) / 100);
       document.getElementById("wdAmount").value = computedPayout;
       render();
-      setMsg("wdMsg", "Obliczono kwotę do wypłaty: " + computedPayout + " $.", true);
+      setMsg("wdMsg", "Obliczono kwotę do wypłaty: " + fmtMoney(computedPayout) + ".", true);
     }
 
     async function handleWithdraw() {
@@ -751,7 +814,7 @@
       }
       computedPayout = null;
       document.getElementById("wdAmount").value = "";
-      setMsg("wdMsg", "Zlecono wypłatę " + amount + " $.", true);
+      setMsg("wdMsg", "Zlecono wypłatę " + fmtMoney(amount) + ".", true);
       await refreshState();
     }
 
@@ -763,6 +826,7 @@
         return setMsg("adminLoginMsg", res.data.error || "Złe hasło głównego admina.", false);
       }
       adminAuth = { pass, adminLogin: "", adminPassword: "", isMaster: true };
+      saveStorage(STORAGE_ADMIN_KEY, adminAuth);
       adminAccounts = res.data.admins || [];
       document.getElementById("adminGate").style.display = "none";
       document.getElementById("adminBody").style.display = "block";
@@ -778,9 +842,28 @@
         return setMsg("adminLoginMsg", res.data.error || "Błędny login lub hasło admina.", false);
       }
       adminAuth = { pass: "", adminLogin, adminPassword, isMaster: false };
+      saveStorage(STORAGE_ADMIN_KEY, adminAuth);
       document.getElementById("adminGate").style.display = "none";
       document.getElementById("adminBody").style.display = "block";
       await refreshState();
+    }
+
+    async function restoreAdminSession() {
+      if (!adminAuth) return;
+      const res = await api("/api/admin-login", {
+        pass: adminAuth.pass || "",
+        adminLogin: adminAuth.adminLogin || "",
+        adminPassword: adminAuth.adminPassword || ""
+      });
+      if (!res.ok) {
+        adminAuth = null;
+        saveStorage(STORAGE_ADMIN_KEY, null);
+        return;
+      }
+      adminAuth.isMaster = Boolean(res.data.isMaster);
+      adminAccounts = res.data.admins || [];
+      saveStorage(STORAGE_ADMIN_KEY, adminAuth);
+      render();
     }
 
     async function adminCall(url, payload) {
@@ -856,7 +939,8 @@
     document.getElementById("btnSimPending").addEventListener("click", () => simAdmin(false));
     document.getElementById("btnSimInstant").addEventListener("click", () => simAdmin(true));
 
-    refreshState();
+    render();
+    refreshState().then(() => restoreAdminSession());
     setInterval(refreshState, 2500);
   </script>
 </body>
