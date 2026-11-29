@@ -515,4 +515,349 @@
         topBalEl.innerHTML = '<div class="muted">Brak danych.</div>';
       } else {
         byBal.forEach((u, i) => {
-          con
+          const row = document.createElement("div");
+          row.className = "row-item";
+          const l = document.createElement("span");
+          l.textContent = "#" + (i + 1) + " " + u.nick;
+          const r = document.createElement("span");
+          r.style.color = "#4ade80";
+          r.style.fontWeight = "700";
+          r.textContent = u.balance + " $";
+          row.append(l, r);
+          topBalEl.appendChild(row);
+        });
+      }
+
+      const topDepEl = document.getElementById("topDeposited");
+      topDepEl.innerHTML = "";
+      if (!byDep.length) {
+        topDepEl.innerHTML = '<div class="muted">Brak danych.</div>';
+      } else {
+        byDep.forEach((u, i) => {
+          const row = document.createElement("div");
+          row.className = "row-item";
+          const l = document.createElement("span");
+          l.textContent = "#" + (i + 1) + " " + u.nick;
+          const r = document.createElement("span");
+          r.style.color = "#38bdf8";
+          r.style.fontWeight = "700";
+          r.textContent = u.totalDeposited + " $";
+          row.append(l, r);
+          topDepEl.appendChild(row);
+        });
+      }
+
+      if (adminAuth) {
+        renderAdmin();
+      }
+    }
+
+    function renderAdmin() {
+      document.getElementById("adminManageBox").style.display = adminAuth.isMaster ? "block" : "none";
+
+      if (adminAuth.isMaster) {
+        const admList = document.getElementById("adminsList");
+        admList.innerHTML = "";
+        if (!adminAccounts.length) {
+          admList.innerHTML = '<div class="muted">Brak wygenerowanych kont adminów.</div>';
+        } else {
+          adminAccounts.forEach(a => {
+            const row = document.createElement("div");
+            row.className = "row-item";
+            const info = document.createElement("span");
+            info.textContent = "Login: " + a.login + " • Hasło: " + a.password;
+            const del = document.createElement("button");
+            del.type = "button";
+            del.className = "red";
+            del.textContent = "Usuń admina";
+            del.addEventListener("click", () => deleteAdminAccount(a.id));
+            row.append(info, del);
+            admList.appendChild(row);
+          });
+        }
+      }
+
+      const regsEl = document.getElementById("admRegs");
+      regsEl.innerHTML = "";
+      Object.entries(stateData.pendingRegistrations || {}).forEach(([key, r]) => {
+        const row = document.createElement("div");
+        row.className = "row-item";
+        const span = document.createElement("span");
+        span.textContent = "Nick: " + r.nick + " — /pay NezziBG " + r.amount + " $";
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "green";
+        btn.textContent = r.approved ? "Zatwierdzono" : "Potwierdź przelew";
+        btn.addEventListener("click", () => adminCall("/api/approve-registration", { key }));
+        row.append(span, btn);
+        regsEl.appendChild(row);
+      });
+      if (!regsEl.children.length) regsEl.innerHTML = '<div class="muted">Brak oczekujących rejestracji.</div>';
+
+      const pendEl = document.getElementById("admPending");
+      pendEl.innerHTML = "";
+      Object.entries(stateData.pending || {}).forEach(([key, p]) => {
+        const row = document.createElement("div");
+        row.className = "row-item";
+        const span = document.createElement("span");
+        span.textContent = p.nick + " — " + p.amount + " $";
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "green";
+        btn.textContent = "Zatwierdź wpłatę";
+        btn.addEventListener("click", () => adminCall("/api/approve", { key }));
+        row.append(span, btn);
+        pendEl.appendChild(row);
+      });
+      if (!pendEl.children.length) pendEl.innerHTML = '<div class="muted">Brak oczekujących wpłat.</div>';
+
+      const wdEl = document.getElementById("admWithdraws");
+      wdEl.innerHTML = "";
+      (stateData.withdraws || []).filter(w => w.status === "OCZEKUJE").forEach(w => {
+        const row = document.createElement("div");
+        row.className = "row-item";
+        const span = document.createElement("span");
+        span.textContent = "/pay " + w.nick + " " + w.amount;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "amber";
+        btn.textContent = "Wypłacono";
+        btn.addEventListener("click", () => adminCall("/api/done-withdraw", { id: w.id }));
+        row.append(span, btn);
+        wdEl.appendChild(row);
+      });
+      if (!wdEl.children.length) wdEl.innerHTML = '<div class="muted">Brak oczekujących wypłat.</div>';
+
+      const usrEl = document.getElementById("admUsers");
+      usrEl.innerHTML = "";
+      Object.entries(stateData.users || {}).forEach(([key, u]) => {
+        const row = document.createElement("div");
+        row.className = "row-item";
+        const span = document.createElement("span");
+        span.textContent = u.nick + " • wpłacono: " + u.totalDeposited + " $ • saldo: " + u.balance + " $ • 24h za: " + (u.remainingMs > 0 ? fmtDuration(u.remainingMs) : "brak");
+        const btns = document.createElement("span");
+        btns.style.display = "flex";
+        btns.style.gap = "8px";
+
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "blue";
+        editBtn.textContent = "Edytuj";
+        editBtn.addEventListener("click", () => prefillUser(u.nick, u.balance, u.totalDeposited));
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "red";
+        delBtn.textContent = "Usuń";
+        delBtn.addEventListener("click", () => adminCall("/api/delete-user", { key }));
+
+        btns.append(editBtn, delBtn);
+        row.append(span, btns);
+        usrEl.appendChild(row);
+      });
+      if (!usrEl.children.length) usrEl.innerHTML = '<div class="muted">Brak graczy.</div>';
+    }
+
+    async function startRegistration() {
+      const nick = document.getElementById("regNick").value.trim();
+      const password = document.getElementById("regPass").value;
+      const confirmPassword = document.getElementById("regPassConfirm").value;
+      setMsg("regMsg", "");
+
+      const res = await api("/api/register-start", { nick, password, confirmPassword });
+      if (!res.ok) {
+        return setMsg("regMsg", res.data.error || "Błąd rejestracji.", false);
+      }
+
+      pendingReg = {
+        nick: res.data.nick,
+        password,
+        token: res.data.token,
+        amount: res.data.amount
+      };
+
+      document.getElementById("regStepForm").style.display = "none";
+      document.getElementById("regStepVerify").style.display = "block";
+      document.getElementById("regPayCmd").textContent = "/pay NezziBG " + res.data.amount;
+      setMsg("regMsg", "Oczekiwanie na przelew /pay NezziBG " + res.data.amount + "...", true);
+      await refreshState();
+    }
+
+    async function handleLogin() {
+      const nick = document.getElementById("loginNick").value.trim();
+      const password = document.getElementById("loginPass").value;
+      setMsg("loginMsg", "");
+
+      const res = await api("/api/login", { nick, password });
+      if (!res.ok || !res.data.user) {
+        return setMsg("loginMsg", res.data.error || "Błąd logowania.", false);
+      }
+
+      currentUser = { nick: res.data.user.nick, password };
+      computedPayout = null;
+      document.getElementById("loginPass").value = "";
+      setMsg("depMsg", "");
+      setMsg("wdMsg", "");
+      await refreshState();
+    }
+
+    function handleLogout() {
+      currentUser = null;
+      computedPayout = null;
+      document.getElementById("loginNick").value = "";
+      document.getElementById("loginPass").value = "";
+      render();
+    }
+
+    async function handlePay() {
+      if (!currentUser) return;
+      const amount = Math.floor(Number(document.getElementById("depAmount").value) || 0);
+      if (amount <= 0) {
+        return setMsg("depMsg", "Wpisz kwotę wpłaty większą od 0.", false);
+      }
+      const res = await api("/api/pending", { nick: currentUser.nick, amount });
+      if (!res.ok) {
+        return setMsg("depMsg", res.data.error || "Błąd generowania wpłaty.", false);
+      }
+      setMsg("depMsg", "Wyślij w grze na konto NezziBG: /pay NezziBG " + res.data.amount, true);
+      await refreshState();
+    }
+
+    function handleCalc() {
+      const base = Number(document.getElementById("calcBase").value || 0);
+      const pct = Number(document.getElementById("calcPct").value || 100);
+      if (base <= 0 || pct <= 0) {
+        return setMsg("wdMsg", "Wpisz poprawną kwotę i procent.", false);
+      }
+      computedPayout = Math.floor((base * pct) / 100);
+      document.getElementById("wdAmount").value = computedPayout;
+      render();
+      setMsg("wdMsg", "Obliczono kwotę do wypłaty: " + computedPayout + " $.", true);
+    }
+
+    async function handleWithdraw() {
+      if (!currentUser) return;
+      const amount = Math.floor(Number(document.getElementById("wdAmount").value) || 0);
+      if (amount <= 0) {
+        return setMsg("wdMsg", "Wpisz poprawną kwotę wypłaty.", false);
+      }
+      const res = await api("/api/withdraw", {
+        nick: currentUser.nick,
+        password: currentUser.password,
+        amount
+      });
+      if (!res.ok) {
+        return setMsg("wdMsg", res.data.error || "Nie udało się zlecić wypłaty.", false);
+      }
+      computedPayout = null;
+      document.getElementById("wdAmount").value = "";
+      setMsg("wdMsg", "Zlecono wypłatę " + amount + " $.", true);
+      await refreshState();
+    }
+
+    async function unlockMasterAdmin() {
+      const pass = document.getElementById("adminMasterPass").value;
+      setMsg("adminLoginMsg", "");
+      const res = await api("/api/admin-login", { pass });
+      if (!res.ok) {
+        return setMsg("adminLoginMsg", res.data.error || "Złe hasło głównego admina.", false);
+      }
+      adminAuth = { pass, adminLogin: "", adminPassword: "", isMaster: true };
+      adminAccounts = res.data.admins || [];
+      document.getElementById("adminGate").style.display = "none";
+      document.getElementById("adminBody").style.display = "block";
+      await refreshState();
+    }
+
+    async function unlockSubAdmin() {
+      const adminLogin = document.getElementById("adminSubLogin").value.trim();
+      const adminPassword = document.getElementById("adminSubPass").value;
+      setMsg("adminLoginMsg", "");
+      const res = await api("/api/admin-login", { adminLogin, adminPassword });
+      if (!res.ok) {
+        return setMsg("adminLoginMsg", res.data.error || "Błędny login lub hasło admina.", false);
+      }
+      adminAuth = { pass: "", adminLogin, adminPassword, isMaster: false };
+      document.getElementById("adminGate").style.display = "none";
+      document.getElementById("adminBody").style.display = "block";
+      await refreshState();
+    }
+
+    async function adminCall(url, payload) {
+      if (!adminAuth) return;
+      const res = await api(url, {
+        ...payload,
+        pass: adminAuth.pass,
+        adminLogin: adminAuth.adminLogin,
+        adminPassword: adminAuth.adminPassword
+      });
+      if (res.ok && Array.isArray(res.data.admins)) {
+        adminAccounts = res.data.admins;
+      }
+      await refreshState();
+    }
+
+    async function generateAdminAccount() {
+      if (!adminAuth || !adminAuth.isMaster) return;
+      const res = await api("/api/admin-generate", { pass: adminAuth.pass });
+      if (!res.ok) return;
+      adminAccounts = res.data.admins || [];
+      const box = document.getElementById("generatedAdminBox");
+      box.style.display = "block";
+      box.textContent = "Wygenerowano konto admina — Login: " + res.data.admin.login + " • Hasło: " + res.data.admin.password;
+      renderAdmin();
+    }
+
+    async function deleteAdminAccount(id) {
+      await adminCall("/api/admin-delete", { id });
+    }
+
+    function prefillUser(nick, bal, dep) {
+      document.getElementById("edNick").value = nick;
+      document.getElementById("edBal").value = bal;
+      document.getElementById("edDep").value = dep;
+    }
+
+    async function saveUserAdmin() {
+      const nick = document.getElementById("edNick").value.trim();
+      if (!nick) return alert("Podaj nick.");
+      await adminCall("/api/save-user", {
+        nick,
+        balance: Number(document.getElementById("edBal").value || 0),
+        totalDeposited: Number(document.getElementById("edDep").value || 0)
+      });
+    }
+
+    async function simAdmin(instant) {
+      const nick = document.getElementById("simNick").value.trim();
+      const amount = Number(document.getElementById("simAmt").value || 0);
+      if (!nick || amount <= 0) return alert("Podaj nick i kwotę.");
+      await adminCall("/api/simulate-send", { nick, amount, instant });
+    }
+
+    document.getElementById("tabBtnKonto").addEventListener("click", () => showTab("konto"));
+    document.getElementById("tabBtnTopki").addEventListener("click", () => showTab("topki"));
+    document.getElementById("tabBtnAdmin").addEventListener("click", () => showTab("admin"));
+    document.getElementById("btnLogin").addEventListener("click", handleLogin);
+    document.getElementById("btnOpenReg").addEventListener("click", openRegModal);
+    document.getElementById("btnCloseReg").addEventListener("click", closeRegModal);
+    document.getElementById("btnStartReg").addEventListener("click", startRegistration);
+    document.getElementById("btnCheckReg").addEventListener("click", checkRegistrationStatus);
+    document.getElementById("btnResetReg").addEventListener("click", resetRegModal);
+    document.getElementById("btnLogout").addEventListener("click", handleLogout);
+    document.getElementById("btnPay").addEventListener("click", handlePay);
+    document.getElementById("btnCalc").addEventListener("click", handleCalc);
+    document.getElementById("btnWithdraw").addEventListener("click", handleWithdraw);
+    document.getElementById("btnMasterLogin").addEventListener("click", unlockMasterAdmin);
+    document.getElementById("btnSubLogin").addEventListener("click", unlockSubAdmin);
+    document.getElementById("btnGenAdmin").addEventListener("click", generateAdminAccount);
+    document.getElementById("btnInterest").addEventListener("click", () => adminCall("/api/interest", {}));
+    document.getElementById("btnSaveUser").addEventListener("click", saveUserAdmin);
+    document.getElementById("btnSimPending").addEventListener("click", () => simAdmin(false));
+    document.getElementById("btnSimInstant").addEventListener("click", () => simAdmin(true));
+
+    refreshState();
+    setInterval(refreshState, 2500);
+  </script>
+</body>
+</html>
